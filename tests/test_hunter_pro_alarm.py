@@ -22,10 +22,10 @@ class HunterPro:
     """Answers as the panel's library does; a zone's alarm mark stays until the next arming."""
 
     def __init__(self):
-        self.partition, self.zones = "full_arm", set()
+        self.partition, self.others, self.zones = "full_arm", {}, set()
 
     def get_status(self, *_):
-        return {"logged in": True, "partitions": {1: self.partition}, "alarmed zones": set(self.zones)}
+        return {"logged in": True, "partitions": {1: self.partition, **self.others}, "alarmed zones": set(self.zones)}
 
     def login(self, _code):
         return self.get_status()
@@ -60,6 +60,19 @@ class HunterProTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tracker.update(await adapter.arm("armed_away", {1})), set())
         panel.zones = {5}
         self.assertEqual(tracker.update(await adapter.get_status()), {1}, "The same zone again")
+
+    async def test_a_mark_left_over_is_no_alarm_at_a_start_beside_an_armed_partition(self):
+        adapter, panel, tracker = self.make(no_silent_zones=True)
+        panel.partition, panel.others, panel.zones = "disarm", {2: "full_arm"}, {5}
+        self.assertEqual(tracker.update(await adapter.get_status()), set(), "Partition 1 was disarmed after it")
+        self.assertEqual(tracker.update(await adapter.get_status()), set())
+        panel.zones = {5, 7}
+        self.assertEqual(tracker.update(await adapter.get_status()), {2}, "A new one is")
+
+    async def test_an_alarm_under_way_at_a_start_shows_while_everything_is_armed(self):
+        adapter, panel, tracker = self.make(no_silent_zones=True)
+        panel.others, panel.zones = {2: "full_arm"}, {5}
+        self.assertEqual(tracker.update(await adapter.get_status()), {1, 2})
 
     async def test_every_answer_of_the_panel_says_what_was_confirmed(self):
         adapter, _panel, _tracker = self.make(no_silent_zones=True)
