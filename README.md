@@ -45,7 +45,8 @@ panel said what kind it is.
 - Until the panel's events have named a zone's partition, an alarm counts for every armed partition. A Hunter Pro never names
   it: with two partitions armed both show the alarm, each until it is disarmed.
 - **Hunter Pro, after a restart** of Home Assistant or a change of these options: a zone's mark stays until the next arming,
-  so with any partition disarmed the marks found then count as old. An alarm that began while Home Assistant was down does
+  so with one of the listed partitions disarmed the marks found then count as old. List all partitions of the home in the
+  options, or an old mark can show as a new alarm then. An alarm that began while Home Assistant was down does
   not show in such a home.
 - **Hunter Pro, an alarm while disarmed** (a 24-hour, smoke or flood zone): silenced at the keypad, it shows until somebody
   disarms in the app or the panel is armed again.

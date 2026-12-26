@@ -130,7 +130,7 @@ class ModernAdapter(PimaAdapter):
         self._writer: asyncio.StreamWriter | None = None
         self._connection_event = asyncio.Event()
         self._counter = 1
-        self._cached_status = PimaStatus(logged_in=False, kinds_known=True, names_partitions=True)
+        self._cached_status = PimaStatus(logged_in=False, kinds_known=True)
         self._zone_count = 0
         self._zone_names: dict[int, str] = {}
         self._user_names: dict[int, str] = {}
@@ -767,7 +767,7 @@ class ModernAdapter(PimaAdapter):
             failed_zones=failed,
             fire_zones=fire,
             zone_partitions=dict(self._zone_partitions),
-            kinds_known=True, names_partitions=True,
+            kinds_known=True,
             failures=faults,
             logged_in=True,
         )
