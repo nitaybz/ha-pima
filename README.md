@@ -42,7 +42,8 @@ panel said what kind it is.
   the attributes and the zone sensors as before.
 - Until the panel's events have named a zone's partition, an alarm counts for every armed partition.
 
-Open questions, for a real Force panel: does a zone keep its alarm mark after disarming and after arming again; are the
+Open questions, for a real Force panel. First: does a zone with a silent alarm also send a burglary event (130)? Then it
+would show. Does a zone keep its alarm mark after disarming and after arming again; are the
 panic and duress marks set together with the alarm mark; which event does a loud panic send; does a keypad fire name its
 partition; does an opened panic button report that it is open before it reports the alarm (then it shows as open for a
 moment, the first time)? An output wired to a silent alarm shows as a switch that is on.
