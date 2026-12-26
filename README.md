@@ -45,7 +45,7 @@ panel said what kind it is.
 - Until the panel's events have named a zone's partition, an alarm counts for every armed partition. A Hunter Pro never names
   it: with two partitions armed both show the alarm, each until it is disarmed.
 - **Hunter Pro, after a restart** of Home Assistant or a change of these options: a zone's mark stays until the next arming,
-  so with one of the listed partitions disarmed the marks found then count as old. List all partitions of the home in the
+  so with one of the listed partitions disarmed the marks found then count as old. List all partitions of the home, and only those, in the
   options, or an old mark can show as a new alarm then. An alarm that began while Home Assistant was down does
   not show in such a home.
 - **Hunter Pro, an alarm while disarmed** (a 24-hour, smoke or flood zone): silenced at the keypad, it shows until somebody
@@ -56,6 +56,9 @@ would show. Does a zone keep its alarm mark after disarming and after arming aga
 panic and duress marks set together with the alarm mark; which event does a loud panic send; does a keypad fire name its
 partition; does an opened panic button report that it is open before it reports the alarm (then it shows as open for a
 moment, the first time)? An output wired to a silent alarm shows as a switch that is on.
+
+And for a real Hunter Pro: does a zone keep its mark after disarming, does it go at the next arming, does arming one
+partition clear the other's mark, and does a duress code typed at the keypad mark a zone?
 
 ## Install
 
