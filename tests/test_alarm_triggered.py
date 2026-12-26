@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import types
@@ -27,12 +28,14 @@ from pima.adapters.base import PimaStatus  # noqa: E402
 from pima.adapters.modern import ModernAdapter  # noqa: E402
 from pima.alarm_tracker import AlarmTracker  # noqa: E402
 
+logging.getLogger("pima").addHandler(logging.NullHandler())
+
 AWAY, OFF = "armed_away", "disarmed"
 
 
-def status(partitions, alarmed=(), fire=(), duress=(), where=None):
+def status(partitions, alarmed=(), fire=(), where=None):
     return PimaStatus(partitions=partitions, alarmed_zones=set(alarmed), fire_zones=set(fire),
-                      duress_zones=set(duress), zone_partitions=dict(where or {}), logged_in=True)
+                      zone_partitions=dict(where or {}), kinds_known=True, logged_in=True)
 
 
 class TrackerTests(unittest.TestCase):
@@ -103,9 +106,11 @@ class TrackerTests(unittest.TestCase):
         self.see({1: AWAY})
         self.assertEqual(self.see({1: OFF}, [5]), set())
 
-    def test_duress_is_never_shown(self):
-        self.see({1: AWAY})
-        self.assertEqual(self.see({1: AWAY}, [5], duress=[5]), set())
+    def test_a_panel_that_does_not_say_what_kind_of_alarm_it_is(self):
+        """A Hunter Pro only marks the zone: it may be a silent panic, which must never show."""
+        now = status({1: AWAY}, [5])
+        now.kinds_known = False
+        self.assertEqual(self.tracker.update(now), set())
 
 
 class Panel:
@@ -115,6 +120,7 @@ class Panel:
         self.partitions = ["3", "2"] + ["1"] * 14
         self.zones: list[str] = []
         self.asked: list[dict] = []
+        self.hold: asyncio.Event | None = None  # the answer about faults waits for it
         self.counter = 500
 
     async def dial(self, port):
@@ -150,12 +156,20 @@ class Panel:
                 if frame["frame_type"] == "ACK":
                     continue
                 reply = {"counter": frame["counter"], "account": 9999, "frame_type": "ACK", "kc": 1}
+                if self.hold is not None and frame.get("id") == 2250:
+                    asyncio.create_task(self.later(frame["counter"]))
+                    continue
                 if frame["frame_type"] == "DATA-REQ":
                     data = {2310: self.partitions, 2149: self.zones, 2148: ["24"], 260: ["Smoke"]}
                     reply = {"counter": frame["counter"], "account": 9999, "frame_type": "DATA", "id": frame["id"],
                              "start_order": 1, "parameters": data.get(frame["id"], [])}
                 self.writer.write(json.dumps(reply).encode())
                 await self.writer.drain()
+
+    async def later(self, counter):
+        await self.hold.wait()
+        self.hold = None
+        self.writer.write(json.dumps({"counter": counter, "account": 9999, "frame_type": "DATA", "id": 2250, "parameters": []}).encode())
 
     async def close(self):
         self.task.cancel()
@@ -182,9 +196,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.close()
 
     async def test_the_fire_mark_of_a_zone(self):
-        self.panel.zones = ["200009", "A0019", "100005"]  # zone 9 bit 13; zone 25 bits 9, 11; zone 5 bit 12
+        self.panel.zones = ["200009", "300008"]  # zone 9 bit 13; zone 8 bits 13 and 12: a fire is never hidden
         now = await self.adapter.get_status()
-        self.assertEqual((now.fire_zones, now.alarmed_zones, now.duress_zones), ({9}, {25}, {5}))
+        self.assertEqual((now.fire_zones, now.alarmed_zones), ({8, 9}, set()))
         self.panel.zones = []
         self.assertEqual((await self.adapter.get_status()).fire_zones, set())
 
@@ -193,6 +207,8 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         await self.panel.event(130, 1, zone=5, partition=3)
         now, alarm, disarmed = self.heard[-1]
         self.assertEqual((now.alarmed_zones, now.zone_partitions, alarm, disarmed), ({5}, {5: 3}, 5, set()))
+        self.panel.zones = ["20005"]
+        self.assertEqual((await self.adapter.get_status()).alarmed_zones, {5})
         await self.panel.event(130, 3, zone=5, partition=3)
         self.assertEqual(self.heard[-1][0].alarmed_zones, set())
         self.assertEqual((await self.adapter.get_status()).zone_partitions, {5: 3}, "Known from now on")
@@ -207,10 +223,87 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
     async def test_fire_from_a_keypad_has_no_zone_and_lasts_over_the_polls(self):
         await self.adapter.get_status()
         await self.panel.event(115, 1, partition=2)
-        self.assertEqual((self.heard[-1][0].fire_zones, self.heard[-1][0].zone_partitions), ({0}, {0: 2}))
-        self.assertEqual((await self.adapter.get_status()).fire_zones, {0})
-        await self.panel.event(115, 3)
+        self.assertEqual((self.heard[-1][0].fire_zones, self.heard[-1][0].zone_partitions), ({-2}, {-2: 2}))
+        self.assertEqual((await self.adapter.get_status()).fire_zones, {-2})
+        await self.panel.event(115, 3, partition=2)
         self.assertEqual((await self.adapter.get_status()).fire_zones, set())
+
+    async def test_disarming_one_partition_leaves_the_fire_of_another(self):
+        await self.adapter.get_status()
+        await self.panel.event(115, 1, partition=2)
+        await self.panel.event(401, 1, zone=1, partition=1)
+        self.assertEqual(self.heard[-1][0].fire_zones, {-2})
+        await self.adapter.arm("disarmed", {1})
+        self.assertEqual((await self.adapter.get_status()).fire_zones, {-2})
+        await self.adapter.arm("disarmed", {2})
+        self.assertEqual((await self.adapter.get_status()).fire_zones, set())
+
+    # A silent panic and a duress never show: not in a state, not as an event, not in the log.
+
+    async def test_a_silent_alarm_shows_nowhere(self):
+        await self.adapter.get_status()
+        for kind, mark in ((120, "8A0005"), (121, "1A0005"), (122, "A0005")):
+            heard = len(self.heard)
+            with self.assertLogs("pima", "DEBUG") as log:
+                await self.panel.event(kind, 1, zone=5)
+                self.panel.zones = [mark]
+                now = await self.adapter.get_status()
+                await self.panel.event(kind, 3, zone=5)
+            self.assertEqual((now.alarmed_zones, now.open_zones, now.fire_zones), (set(), set(), set()), kind)
+            self.assertEqual(len(self.heard), heard, "Not even that something happened")
+            for secret in (str(kind), mark, "'zone': 5"):
+                self.assertNotIn(secret, " ".join(log.output))
+            self.panel.zones = []
+            await self.adapter.get_status()
+
+    async def test_an_alarm_whose_kind_was_not_told_does_not_show(self):
+        """Marked as alarmed, but no event said that it is a burglary: it may be a silent one."""
+        self.panel.zones = ["A0019"]
+        self.assertEqual((await self.adapter.get_status()).alarmed_zones, set())
+        self.panel.zones = ["8A0019"]
+        self.assertEqual((await self.adapter.get_status()).open_zones, set(), "Its panic mark: not even that it is open")
+
+    async def test_a_silent_alarm_after_a_burglary_in_the_same_zone(self):
+        await self.adapter.get_status()
+        await self.panel.event(130, 1, zone=5)
+        self.panel.zones = ["20005"]
+        await self.panel.event(130, 3, zone=5)
+        await self.panel.event(122, 1, zone=5)
+        self.assertEqual((await self.adapter.get_status()).alarmed_zones, set())
+
+    # An answer under way when an event comes is older than the event.
+
+    async def test_an_older_answer_never_brings_an_ended_alarm_back(self):
+        await self.adapter.get_status()
+        await self.panel.event(130, 1, zone=5)
+        self.panel.zones = ["20005"]
+        self.panel.hold = asyncio.Event()  # partitions and zones answered, faults not yet
+        reading = asyncio.create_task(self.adapter.get_status())
+        await asyncio.sleep(0.05)
+        await self.panel.event(401, 1, zone=1, partition=1)
+        await self.panel.event(130, 3, zone=5)
+        self.panel.hold.set()
+        now = await reading
+        self.assertEqual((now.alarmed_zones, now.partitions[1]), (set(), "disarmed"))
+
+    async def test_an_older_answer_never_wipes_a_new_alarm(self):
+        await self.adapter.get_status()
+        self.panel.hold = asyncio.Event()
+        reading = asyncio.create_task(self.adapter.get_status())
+        await asyncio.sleep(0.05)
+        await self.panel.event(130, 1, zone=5)
+        await self.panel.event(110, 1, zone=9)
+        self.panel.hold.set()
+        now = await reading
+        self.assertEqual((now.alarmed_zones, now.fire_zones), ({5}, {9}))
+
+    async def test_an_error_while_an_event_is_shown_keeps_the_connection(self):
+        def broken(*_):
+            raise RuntimeError("no")
+        self.adapter.listener = broken
+        with self.assertLogs("pima", "ERROR"):
+            await self.panel.event(110, 1, zone=9)
+        self.assertEqual((await self.adapter.get_status()).partitions[1], "armed_away")
 
     async def test_disarming_at_the_keypad_is_heard(self):
         await self.adapter.get_status()
