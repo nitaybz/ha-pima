@@ -24,6 +24,8 @@ Once configured you get a real `alarm_control_panel` entity per partition, a `bi
 | Output switches (sirens + controlled outputs) | n/a | yes |
 | HA events on alarm trigger | yes | yes |
 | Fires `pima_alarm_triggered` event | yes | yes |
+| Alarm panel is `triggered` while a zone is in alarm | yes | yes |
+| Smoke sensor for a fire alarm | no | yes |
 | Diagnostics download (redacted) | yes | yes |
 | Options flow (edit code, partitions, polling) | yes | yes |
 | Optional "require code in UI" toggle | yes | yes |

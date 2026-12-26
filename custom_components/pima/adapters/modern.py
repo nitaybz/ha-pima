@@ -462,7 +462,9 @@ class ModernAdapter(PimaAdapter):
         now = self._cached_status = copy.deepcopy(self._cached_status)
         new_alarm: int | None = None
         disarmed: set[int] = set()
-        if cid_type in (_EVENT_FIRE, _EVENT_BURGLARY, 760) and zone and partition:
+        if cid_type == _EVENT_FIRE_KEYPAD:
+            zone = _KEYPAD
+        if cid_type in (_EVENT_FIRE, _EVENT_FIRE_KEYPAD, _EVENT_BURGLARY, 760) and isinstance(zone, int) and partition:
             self._zone_partitions[zone] = partition
             now.zone_partitions[zone] = partition
         # Zone open (760) / closed.

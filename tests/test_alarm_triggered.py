@@ -206,8 +206,8 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fire_from_a_keypad_has_no_zone_and_lasts_over_the_polls(self):
         await self.adapter.get_status()
-        await self.panel.event(115, 1)
-        self.assertEqual(self.heard[-1][0].fire_zones, {0})
+        await self.panel.event(115, 1, partition=2)
+        self.assertEqual((self.heard[-1][0].fire_zones, self.heard[-1][0].zone_partitions), ({0}, {0: 2}))
         self.assertEqual((await self.adapter.get_status()).fire_zones, {0})
         await self.panel.event(115, 3)
         self.assertEqual((await self.adapter.get_status()).fire_zones, set())
