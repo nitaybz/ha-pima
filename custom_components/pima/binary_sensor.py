@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .adapters import PimaStatus
-from .const import CONF_HOST, CONF_ZONES, DOMAIN
+from .const import CONF_HARDWARE, CONF_HOST, CONF_ZONES, DOMAIN, HARDWARE_MODERN
 from .coordinator import PimaCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +44,8 @@ async def async_setup_entry(
         entities.append(PimaZoneOpenSensor(coordinator, entry, zone, label))
         entities.append(PimaZoneAlarmSensor(coordinator, entry, zone, label))
     entities.append(PimaTroubleSensor(coordinator, entry))
+    if entry.data.get(CONF_HARDWARE) == HARDWARE_MODERN:
+        entities.append(PimaFireSensor(coordinator, entry))
     async_add_entities(entities)
 
 
@@ -111,6 +113,22 @@ class PimaZoneAlarmSensor(_PimaBinarySensor):
         if status is None:
             return None
         return self._zone in status.alarmed_zones
+
+
+class PimaFireSensor(_PimaBinarySensor):
+    """On while any zone, or a keypad, reports fire. The panel does not say which zones are smoke detectors."""
+
+    _attr_device_class = BinarySensorDeviceClass.SMOKE
+
+    def __init__(self, coordinator: PimaCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}-fire"
+        self._attr_name = "Fire alarm"
+
+    @property
+    def is_on(self) -> bool | None:
+        status: PimaStatus | None = self.coordinator.data
+        return None if status is None else bool(status.fire_zones)
 
 
 class PimaTroubleSensor(_PimaBinarySensor):

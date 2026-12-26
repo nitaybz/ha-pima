@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 
@@ -24,6 +25,9 @@ class PimaStatus:
 
     partitions: mapping partition number -> one of armed_away/armed_home/armed_night/disarmed.
     open_zones / alarmed_zones / bypassed_zones / failed_zones: 1-based zone numbers.
+    fire_zones: zones with the fire mark; 0 is a fire alarm from a keypad (Force only).
+    duress_zones: zones with the duress mark (Force only).
+    zone_partitions: the partition of a zone, for the zones whose events named one (Force only).
     failures: set of human-readable system trouble strings.
     logged_in: True if the adapter currently holds an authenticated session.
     """
@@ -33,6 +37,9 @@ class PimaStatus:
     alarmed_zones: set[int] = field(default_factory=set)
     bypassed_zones: set[int] = field(default_factory=set)
     failed_zones: set[int] = field(default_factory=set)
+    fire_zones: set[int] = field(default_factory=set)
+    duress_zones: set[int] = field(default_factory=set)
+    zone_partitions: dict[int, int] = field(default_factory=dict)
     failures: set[str] = field(default_factory=set)
     logged_in: bool = False
 
@@ -43,6 +50,10 @@ class PimaAdapter(ABC):
     Implementations should be safe to call from a HA DataUpdateCoordinator;
     blocking I/O must be wrapped in hass.async_add_executor_job by callers.
     """
+
+    # Called with what an event of the panel changed: the new status, the zone
+    # of a new alarm if it is one, and the partitions it disarmed.
+    listener: Callable[[PimaStatus, int | None, set[int]], None] | None = None
 
     @abstractmethod
     async def connect(self) -> None:

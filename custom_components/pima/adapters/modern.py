@@ -29,6 +29,7 @@ panel is from.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from typing import Any, Iterable
@@ -89,7 +90,15 @@ _ZONE_BIT_AUTO_BYPASS = 8
 _ZONE_BIT_ALARMED = 9
 _ZONE_BIT_OPEN = 11
 _ZONE_BIT_TAMPER = 3
+_ZONE_BIT_DURESS = 12
 _ZONE_BIT_FIRE = 13
+
+# Event types, Appendix A of the Force JSON spec.
+_EVENT_FIRE = 110
+_EVENT_FIRE_KEYPAD = 115
+_EVENT_BURGLARY = 130
+_EVENTS_KEY = (400, 401, 407, 409)  # qualifier 1 disarms, 3 arms
+_KEYPAD = 0  # stands for a keypad among the fire zones
 
 _FRAME_SIZE_LIMIT = 250         # spec §4.6.5 (HA→AS direction)
 _CONNECT_TIMEOUT_SECONDS = 60   # how long to wait for the panel to dial in
@@ -123,6 +132,9 @@ class ModernAdapter(PimaAdapter):
         # Output activation state cached from EVENT 770 (HA can't reliably
         # query it; the panel reports activate/deactivate events).
         self._outputs_on: set[int] = set()
+        # A fire alarm from a keypad has no zone, so the zone status never shows it.
+        self._keypad_fire = False
+        self._zone_partitions: dict[int, int] = {}
         # Pending ACK/NAK/DATA waiters keyed by the counter we sent.
         self._waiters: dict[int, asyncio.Future[dict]] = {}
         self._reader_task: asyncio.Task | None = None
@@ -214,6 +226,8 @@ class ModernAdapter(PimaAdapter):
             await self._send_operation(
                 optype=optype, opclass=1, partition=partition, order=1
             )
+        if ha_state == "disarmed":
+            self._keypad_fire = False
         return await self.get_status()
 
     async def bypass_zone(self, zone: int) -> None:
@@ -334,6 +348,8 @@ class ModernAdapter(PimaAdapter):
                 await self._writer.wait_closed()
             except (asyncio.TimeoutError, OSError):
                 pass
+        # Its end may have been missed while there was no connection.
+        self._keypad_fire = False
         self._reader = reader
         self._writer = writer
         self._connection_event.set()
@@ -441,24 +457,45 @@ class ModernAdapter(PimaAdapter):
         cid_type = frame.get("type")
         qualifier = frame.get("qualifier")
         zone = frame.get("zone")
+        partition = frame.get("partition")
+        # What was handed out stays as it was: a change shows as one.
+        now = self._cached_status = copy.deepcopy(self._cached_status)
+        new_alarm: int | None = None
+        disarmed: set[int] = set()
+        if cid_type in (_EVENT_FIRE, _EVENT_BURGLARY, 760) and zone and partition:
+            self._zone_partitions[zone] = partition
+            now.zone_partitions[zone] = partition
         # Zone open (760) / closed.
         if cid_type == 760 and isinstance(zone, int):
             if qualifier == 1:
                 self._cached_status.open_zones.add(zone)
             elif qualifier == 3:
                 self._cached_status.open_zones.discard(zone)
-        # Burglary alarm (130).
-        if cid_type == 130 and isinstance(zone, int):
+        # Burglary and fire alarms of a zone.
+        if cid_type in (_EVENT_BURGLARY, _EVENT_FIRE) and isinstance(zone, int):
+            zones = now.fire_zones if cid_type == _EVENT_FIRE else now.alarmed_zones
             if qualifier == 1:
-                self._cached_status.alarmed_zones.add(zone)
+                zones.add(zone)
+                new_alarm = zone
             elif qualifier == 3:
-                self._cached_status.alarmed_zones.discard(zone)
+                zones.discard(zone)
+        if cid_type in _EVENTS_KEY and qualifier == 1:
+            disarmed = {partition} if partition else set(now.partitions)
+        if cid_type == _EVENT_FIRE_KEYPAD or disarmed:
+            self._keypad_fire = cid_type == _EVENT_FIRE_KEYPAD and qualifier == 1
+            if self._keypad_fire:
+                now.fire_zones.add(_KEYPAD)
+                new_alarm = _KEYPAD
+            else:
+                now.fire_zones.discard(_KEYPAD)
         # Output 770 — order = output number (1–5 onboard per spec).
         if cid_type == 770 and isinstance(zone, int):
             if qualifier == 1:
                 self._outputs_on.add(zone)
             elif qualifier == 3:
                 self._outputs_on.discard(zone)
+        if self.listener is not None:
+            self.listener(now, new_alarm, disarmed)
 
     # ─── Sending ──────────────────────────────────────────────────────────
 
@@ -623,6 +660,8 @@ class ModernAdapter(PimaAdapter):
         alarmed: set[int] = set()
         bypassed: set[int] = set()
         failed: set[int] = set()
+        fire: set[int] = {_KEYPAD} if self._keypad_fire else set()
+        duress: set[int] = set()
         for entry in zones_raw:
             zone_no, bits = self._parse_zone_entry(entry)
             if zone_no is None:
@@ -635,6 +674,10 @@ class ModernAdapter(PimaAdapter):
                 bypassed.add(zone_no)
             if bits & ((1 << _ZONE_BIT_TAMPER) | (1 << _ZONE_BIT_LOW_BATTERY)):
                 failed.add(zone_no)
+            if bits & (1 << _ZONE_BIT_FIRE):
+                fire.add(zone_no)
+            if bits & (1 << _ZONE_BIT_DURESS):
+                duress.add(zone_no)
 
         faults: set[str] = set()
         for entry in faults_raw:
@@ -648,6 +691,9 @@ class ModernAdapter(PimaAdapter):
             alarmed_zones=alarmed,
             bypassed_zones=bypassed,
             failed_zones=failed,
+            fire_zones=fire,
+            duress_zones=duress,
+            zone_partitions=dict(self._zone_partitions),
             failures=faults,
             logged_in=True,
         )

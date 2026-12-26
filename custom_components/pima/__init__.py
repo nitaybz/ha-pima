@@ -140,6 +140,7 @@ def _prune_stale_entities(
         valid.add(f"{entry.entry_id}-zone-{zone}-alarm")
     # Force outputs (modern adapter only — sirens + 8 controlled).
     if entry.data.get(CONF_HARDWARE) == HARDWARE_MODERN:
+        valid.add(f"{entry.entry_id}-fire")
         for order in (1, 2, *range(34, 42)):
             valid.add(f"{entry.entry_id}-output-{order}")
 

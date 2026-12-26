@@ -119,6 +119,8 @@ class PimaAlarmPanel(CoordinatorEntity[PimaCoordinator], AlarmControlPanelEntity
         status: PimaStatus | None = self.coordinator.data
         if status is None:
             return None
+        if self._partition in self.coordinator.triggered:
+            return AlarmControlPanelState.TRIGGERED
         ha_state = status.partitions.get(self._partition)
         return _HA_TO_PANEL_STATE.get(ha_state) if ha_state else None
 
@@ -127,6 +129,12 @@ class PimaAlarmPanel(CoordinatorEntity[PimaCoordinator], AlarmControlPanelEntity
         confirmed = self._confirmed_state()
         if self._pending_target is not None:
             now = time.monotonic()
+            # Arming never hides an alarm.
+            if (
+                confirmed == AlarmControlPanelState.TRIGGERED
+                and self._pending_target != AlarmControlPanelState.DISARMED
+            ):
+                return confirmed
             if confirmed == self._pending_target or now >= self._pending_until:
                 self._pending_target = None
                 return confirmed
@@ -192,4 +200,6 @@ class PimaAlarmPanel(CoordinatorEntity[PimaCoordinator], AlarmControlPanelEntity
             self._pending_target = None
             self.async_write_ha_state()
             raise
+        if ha_state == STATE_DISARMED:
+            self.coordinator.disarmed(self._partition)
         await self.coordinator.async_request_refresh()

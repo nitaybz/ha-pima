@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .alarm_tracker import AlarmTracker
 from .adapters import AdapterError, PimaAdapter, PimaStatus
 from .const import (
     DEFAULT_SCAN_INTERVAL,
@@ -36,6 +37,10 @@ class PimaCoordinator(DataUpdateCoordinator[PimaStatus]):
             update_interval=timedelta(seconds=scan_interval),
         )
         self.adapter = adapter
+        self._tracker = AlarmTracker()
+        # The partitions in alarm now.
+        self.triggered: set[int] = set()
+        adapter.listener = self._on_event
         self.last_triggered_zone: int | None = None
         self.last_triggered_at: datetime | None = None
         self._previous_alarmed: set[int] = set()
@@ -46,7 +51,25 @@ class PimaCoordinator(DataUpdateCoordinator[PimaStatus]):
             status = await self.adapter.get_status()
         except AdapterError as err:
             raise UpdateFailed(str(err)) from err
+        return self._take(status)
 
+    def _on_event(self, status: PimaStatus, new_alarm: int | None, disarmed: set[int]) -> None:
+        """The panel reported an event: shown at once, not at the next poll."""
+        if self.data is None:
+            return  # the first read is still under way
+        if new_alarm is not None:
+            self._tracker.new_alarm(new_alarm)
+        for partition in disarmed:
+            self._tracker.disarmed(partition)
+        self.async_set_updated_data(self._take(status))
+
+    def disarmed(self, partition: int) -> None:
+        """Home Assistant disarmed ``partition``, also when it was not armed (a fire)."""
+        self._tracker.disarmed(partition)
+        self.triggered = self._tracker.triggered
+
+    def _take(self, status: PimaStatus) -> PimaStatus:
+        self.triggered = self._tracker.update(status)
         # Track newly-alarmed zones so we can fire HA events and surface
         # last_triggered_zone in the alarm panel attributes.
         new_alarmed = status.alarmed_zones - self._previous_alarmed
