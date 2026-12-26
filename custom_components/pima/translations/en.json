@@ -56,7 +56,11 @@
           "code": "Access code (user or installer)",
           "partitions": "Partitions (comma-separated)",
           "scan_interval": "Polling interval",
-          "require_code": "Require code in HA UI to arm/disarm"
+          "require_code": "Require code in HA UI to arm/disarm",
+          "no_silent_zones": "Show alarms: this panel has no silent panic or hold-up zone"
+        },
+        "data_description": {
+          "no_silent_zones": "A Hunter Pro reports that a zone is in alarm, but not why. While this is off, the alarm never shows as triggered and no alarm alert is sent. Turn it on only after your installer confirmed that no zone is set as a silent panic, hold-up or duress zone: such an alarm would show on every screen and phone."
         }
       }
     },

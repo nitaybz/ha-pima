@@ -14,6 +14,8 @@ CONF_SCAN_INTERVAL = "scan_interval"
 CONF_REQUIRE_CODE = "require_code"
 CONF_LISTEN_PORT = "listen_port"
 CONF_ACCOUNT = "account"
+# Hunter Pro: somebody confirmed that no zone is a silent panic or hold-up one.
+CONF_NO_SILENT_ZONES = "no_silent_zones"
 
 DEFAULT_REQUIRE_CODE = False
 DEFAULT_LISTEN_PORT = 9999

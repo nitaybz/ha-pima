@@ -26,6 +26,7 @@ from .const import (
     CONF_HARDWARE,
     CONF_HOST,
     CONF_LISTEN_PORT,
+    CONF_NO_SILENT_ZONES,
     CONF_PARTITIONS,
     CONF_PORT,
     CONF_SCAN_INTERVAL,
@@ -69,6 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 partitions=set(data[CONF_PARTITIONS])
                 if data.get(CONF_PARTITIONS)
                 else None,
+                no_silent_zones=entry.options.get(CONF_NO_SILENT_ZONES, False),
             )
         elif hardware == HARDWARE_MODERN:
             adapter = build_adapter(

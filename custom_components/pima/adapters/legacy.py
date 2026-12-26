@@ -41,12 +41,16 @@ class LegacyAdapter(PimaAdapter):
         code: str,
         zones: int,
         partitions: Iterable[int] | None = None,
+        no_silent_zones: bool = False,
     ) -> None:
         self._host = host
         self._port = port
         self._code = code
         self._zones = zones
         self._partitions: set[int] | None = set(partitions) if partitions else None
+        # The panel marks a zone in alarm but not why, so the home must have confirmed
+        # that none of its zones is a silent one.
+        self._no_silent_zones = no_silent_zones
         self._alarm: pima_lib.Alarm | None = None
         self._lock = asyncio.Lock()
 
@@ -93,7 +97,7 @@ class LegacyAdapter(PimaAdapter):
                 )
             except pima_lib.Error as err:
                 raise AdapterError(f"Login failed: {err}") from err
-        status = _to_status(raw)
+        status = _to_status(raw, self._no_silent_zones)
         if not status.logged_in:
             raise AdapterAuthError("PIMA panel rejected the access code")
         # Auto-derive partition list on first successful login if caller
@@ -114,7 +118,7 @@ class LegacyAdapter(PimaAdapter):
                 # Force reconnect on next call so a dropped socket recovers.
                 await self._close_locked()
                 raise AdapterError(f"Status read failed: {err}") from err
-        status = _to_status(raw)
+        status = _to_status(raw, self._no_silent_zones)
         if not status.logged_in:
             # Auto re-login if the session lapsed.
             return await self.login()
@@ -135,7 +139,7 @@ class LegacyAdapter(PimaAdapter):
             except pima_lib.Error as err:
                 await self._close_locked()
                 raise AdapterError(f"Arm command failed: {err}") from err
-        return _to_status(raw)
+        return _to_status(raw, self._no_silent_zones)
 
     async def bypass_zone(self, zone: int) -> None:
         """Toggle the bypass flag for a single zone.
@@ -180,7 +184,7 @@ class LegacyAdapter(PimaAdapter):
             _LOGGER.debug("Error while closing PIMA socket", exc_info=True)
 
 
-def _to_status(raw: dict) -> PimaStatus:
+def _to_status(raw: dict, no_silent_zones: bool) -> PimaStatus:
     partitions_raw: dict[int, str] = raw.get("partitions") or {}
     partitions = {
         p: LEGACY_TO_HA_STATE.get(name, STATE_DISARMED)
@@ -194,6 +198,7 @@ def _to_status(raw: dict) -> PimaStatus:
         failed_zones=set(raw.get("failed zones", set())),
         failures=set(raw.get("failures", set())),
         logged_in=bool(raw.get("logged in", False)),
+        kinds_known=no_silent_zones,
     )
 
 

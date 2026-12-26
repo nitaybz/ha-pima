@@ -50,6 +50,7 @@ from .const import (
     CONF_HARDWARE,
     CONF_HOST,
     CONF_LISTEN_PORT,
+    CONF_NO_SILENT_ZONES,
     CONF_PARTITIONS,
     CONF_PORT,
     CONF_REQUIRE_CODE,
@@ -140,7 +141,7 @@ def _modern_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
 
 def _options_schema(entry: ConfigEntry) -> vol.Schema:
     data = {**entry.data, **entry.options}
-    return vol.Schema(
+    schema = vol.Schema(
         {
             vol.Required(CONF_CODE, default=data.get(CONF_CODE, "")): str,
             vol.Optional(
@@ -164,6 +165,11 @@ def _options_schema(entry: ConfigEntry) -> vol.Schema:
                 default=data.get(CONF_REQUIRE_CODE, DEFAULT_REQUIRE_CODE),
             ): bool,
         }
+    )
+    if data.get(CONF_HARDWARE) != HARDWARE_LEGACY:
+        return schema
+    return schema.extend(
+        {vol.Required(CONF_NO_SILENT_ZONES, default=data.get(CONF_NO_SILENT_ZONES, False)): bool}
     )
 
 
@@ -489,6 +495,8 @@ class PimaOptionsFlow(OptionsFlow):
             CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
             CONF_REQUIRE_CODE: bool(user_input.get(CONF_REQUIRE_CODE, DEFAULT_REQUIRE_CODE)),
         }
+        if self._entry.data.get(CONF_HARDWARE) == HARDWARE_LEGACY:
+            new_options[CONF_NO_SILENT_ZONES] = bool(user_input.get(CONF_NO_SILENT_ZONES, False))
         new_data = {
             **self._entry.data,
             CONF_CODE: user_input[CONF_CODE],

@@ -12,7 +12,7 @@ import os
 import unittest
 
 import test_alarm_triggered as stand_in  # noqa: F401  (puts the integration's modules in place without Home Assistant)
-from pima.adapters import build_adapter  # noqa: E402
+from pima.adapters.legacy import LegacyAdapter  # noqa: E402
 from pima.alarm_tracker import AlarmTracker  # noqa: E402
 
 FOLDER = os.path.join(stand_in.PIMA)
@@ -37,7 +37,7 @@ class HunterPro:
 
 class HunterProTests(unittest.IsolatedAsyncioTestCase):
     def make(self, **confirmed):
-        adapter = build_adapter("legacy", host="h", port=1, code="1", zones=96, partitions={1}, **confirmed)
+        adapter = LegacyAdapter(host="h", port=1, code="1", zones=96, partitions={1}, **confirmed)
         adapter._alarm = HunterPro()
         return adapter, adapter._alarm, AlarmTracker()
 

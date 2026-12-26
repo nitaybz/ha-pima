@@ -26,7 +26,7 @@ class PimaStatus:
     partitions: mapping partition number -> one of armed_away/armed_home/armed_night/disarmed.
     open_zones / alarmed_zones / bypassed_zones / failed_zones: 1-based zone numbers.
     fire_zones: zones with the fire mark; zero and below are fire alarms from a keypad (Force only).
-    kinds_known: alarmed_zones holds no alarm that may be a silent one (Force only).
+    kinds_known: alarmed_zones holds no alarm that may be a silent one (Force; Hunter Pro once the home confirmed it).
     zone_partitions: the partition of a zone, for the zones whose events named one (Force only).
     failures: set of human-readable system trouble strings.
     logged_in: True if the adapter currently holds an authenticated session.

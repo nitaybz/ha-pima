@@ -38,8 +38,10 @@ panel said what kind it is.
 - **Force / Vision**: a burglary alarm (event 130) and a fire (events 110 and 115, or a zone's fire mark) make the
   partition `triggered`, until the zone's mark goes or the partition is disarmed. Panic (120), duress (121) and silent
   panic (122) show nowhere, and neither does an alarm mark without a burglary event. A medical alarm is not shown as such.
-- **Hunter Pro (legacy)** marks only that a zone is in alarm, not why. It is never `triggered`; the alarmed zones show in
-  the attributes and the zone sensors as before.
+- **Hunter Pro (legacy)** marks only that a zone is in alarm, not why. It is `triggered` only after an administrator
+  turned on **Show alarms** in the integration's options, once the installer confirmed that no zone is a silent panic,
+  hold-up or duress zone. A duress code typed at the keypad is not a zone: ask the installer whether the panel marks one
+  for it. Whatever the option says, the alarmed zones show in the attributes and the zone sensors as before.
 - Until the panel's events have named a zone's partition, an alarm counts for every armed partition.
 
 Open questions, for a real Force panel. First: does a zone with a silent alarm also send a burglary event (130)? Then it
