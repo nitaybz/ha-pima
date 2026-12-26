@@ -219,8 +219,25 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.get_status()
         await self.panel.event(110, 1, zone=9)
         self.assertEqual((self.heard[-1][0].fire_zones, self.heard[-1][1]), ({9}, 9))
-        await self.panel.event(110, 3, zone=9)
-        self.assertEqual(self.heard[-1][0].fire_zones, set())
+
+    async def test_a_fire_is_told_once_though_its_mark_outlasts_the_restore(self):
+        for disarm in (True, False):
+            tracker = AlarmTracker()
+            tracker.update(await self.adapter.get_status())
+            await self.panel.event(110, 1, zone=9)
+            self.panel.zones = ["200009"]
+            seen = [tracker.update(self.heard[-1][0])]
+            if disarm:
+                await self.panel.event(401, 1, zone=1, partition=1)
+                await self.panel.event(401, 1, zone=1, partition=2)
+                tracker.disarmed(1)
+                tracker.disarmed(2)
+                seen.append(tracker.update(self.heard[-1][0]))
+            await self.panel.event(110, 3, zone=9)
+            seen += [tracker.update(self.heard[-1][0]), tracker.update(await self.adapter.get_status())]
+            self.assertEqual(seen, [{1}, set(), set(), set()] if disarm else [{1}] * 3)
+            self.panel.zones = []
+            self.assertEqual(tracker.update(await self.adapter.get_status()), set())
 
     async def test_fire_from_a_keypad_has_no_zone_and_lasts_over_the_polls(self):
         await self.adapter.get_status()
@@ -229,6 +246,9 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.adapter.get_status()).fire_zones, {-2})
         await self.panel.event(115, 3, partition=2)
         self.assertEqual((await self.adapter.get_status()).fire_zones, set())
+        await self.panel.event(115, 1, partition=2)
+        await self.panel.event(115, 3, partition=0)
+        self.assertEqual((await self.adapter.get_status()).fire_zones, set(), "A restore that names no partition ends all")
 
     async def test_disarming_one_partition_leaves_the_fire_of_another(self):
         await self.adapter.get_status()
@@ -268,10 +288,41 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_silent_alarm_after_a_burglary_in_the_same_zone(self):
         await self.adapter.get_status()
         await self.panel.event(130, 1, zone=5)
-        self.panel.zones = ["20005"]
-        await self.panel.event(130, 3, zone=5)
+        await self.adapter.get_status()
         await self.panel.event(122, 1, zone=5)
+        self.panel.zones = ["20005"]
         self.assertEqual((await self.adapter.get_status()).alarmed_zones, set())
+
+    # The number a panic comes with is often a person's, not a zone's (4.5.1): it never hides a real burglary.
+
+    async def test_a_panic_never_ends_a_burglary_that_shows(self):
+        await self.adapter.get_status()
+        await self.panel.event(130, 1, zone=3)
+        self.panel.zones = ["20003"]
+        await self.panel.event(120, 1, zone=3)
+        self.assertEqual((await self.adapter.get_status()).alarmed_zones, {3})
+
+    async def test_a_burglary_after_a_panic_with_the_same_number(self):
+        await self.adapter.get_status()
+        await self.panel.event(120, 1, zone=3)
+        await self.panel.event(130, 1, zone=3)
+        self.assertEqual(self.heard[-1][0].alarmed_zones, {3}, "Even at once")
+        self.panel.zones = []
+        await self.adapter.get_status()
+        await self.panel.event(120, 1, zone=3)
+        await self.adapter.get_status()
+        self.panel.zones = ["80003"]
+        self.assertEqual((await self.adapter.get_status()).open_zones, {3}, "Forgotten: no mark of its own")
+
+    async def test_a_zone_that_once_had_a_silent_alarm_never_shows_that_it_is_open(self):
+        self.panel.zones = ["820005"]
+        await self.adapter.get_status()
+        self.panel.zones = []
+        await self.adapter.get_status()
+        heard = len(self.heard)
+        await self.panel.event(760, 1, zone=5)
+        self.panel.zones = ["80005"]
+        self.assertEqual((len(self.heard), (await self.adapter.get_status()).open_zones), (heard, set()))
 
     # An answer under way when an event comes is older than the event.
 
