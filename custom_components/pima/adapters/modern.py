@@ -92,13 +92,18 @@ _ZONE_BIT_OPEN = 11
 _ZONE_BIT_TAMPER = 3
 _ZONE_BIT_DURESS = 12
 _ZONE_BIT_FIRE = 13
+_ZONE_BIT_PANIC = 15
 
 # Event types, Appendix A of the Force JSON spec.
 _EVENT_FIRE = 110
 _EVENT_FIRE_KEYPAD = 115
 _EVENT_BURGLARY = 130
-_EVENTS_KEY = (400, 401, 407, 409)  # qualifier 1 disarms, 3 arms
-_KEYPAD = 0  # stands for a keypad among the fire zones
+_EVENT_OPEN = 760
+_EVENTS_ZONE = (_EVENT_FIRE, _EVENT_FIRE_KEYPAD, _EVENT_BURGLARY, _EVENT_OPEN)
+_EVENTS_KEY = (400, 401, 403, 407, 408, 409, 441)  # qualifier 1 disarms, 3 arms
+# Panic, duress and silent panic. The document does not say which panic alarms
+# sound, so none of them is shown.
+_EVENTS_SECRET = (120, 121, 122)
 
 _FRAME_SIZE_LIMIT = 250         # spec §4.6.5 (HA→AS direction)
 _CONNECT_TIMEOUT_SECONDS = 60   # how long to wait for the panel to dial in
@@ -125,15 +130,23 @@ class ModernAdapter(PimaAdapter):
         self._writer: asyncio.StreamWriter | None = None
         self._connection_event = asyncio.Event()
         self._counter = 1
-        self._cached_status = PimaStatus(logged_in=False)
+        self._cached_status = PimaStatus(logged_in=False, kinds_known=True)
         self._zone_count = 0
         self._zone_names: dict[int, str] = {}
         self._user_names: dict[int, str] = {}
         # Output activation state cached from EVENT 770 (HA can't reliably
         # query it; the panel reports activate/deactivate events).
         self._outputs_on: set[int] = set()
-        # A fire alarm from a keypad has no zone, so the zone status never shows it.
-        self._keypad_fire = False
+        # Fire alarms from keypads: minus the partition, 0 when it is not named.
+        # They have no zone, so the zone status never shows them.
+        self._keypad_fires: set[int] = set()
+        # Zones the panel said have a burglary alarm. The alarm mark alone may be
+        # a silent one, so it counts only for these.
+        self._burglary: set[int] = set()
+        # Zones with a silent alarm: whether it still goes on.
+        self._silent: dict[int, bool] = {}
+        # For each read under way, the events that came during it.
+        self._during_reads: list[list[dict]] = []
         self._zone_partitions: dict[int, int] = {}
         # Pending ACK/NAK/DATA waiters keyed by the counter we sent.
         self._waiters: dict[int, asyncio.Future[dict]] = {}
@@ -189,6 +202,14 @@ class ModernAdapter(PimaAdapter):
         """Pull live status: partitions, zones, faults."""
         if self._writer is None:
             raise AdapterError("Panel is not connected")
+        during: list[dict] = []
+        self._during_reads.append(during)
+        try:
+            return await self._read_status(during)
+        finally:
+            self._during_reads = [frames for frames in self._during_reads if frames is not during]
+
+    async def _read_status(self, during: list[dict]) -> PimaStatus:
         try:
             partitions_data = await self._send_data_req(
                 _ID_SYSTEM_KEY_STATUS, start_order=1, stop_order=16
@@ -213,6 +234,8 @@ class ModernAdapter(PimaAdapter):
         except AdapterError:
             raise
         status = self._parse_status(partitions_data, zones_data, faults_data)
+        for frame in during:
+            self._change(status, frame)
         self._cached_status = status
         return status
 
@@ -226,8 +249,8 @@ class ModernAdapter(PimaAdapter):
             await self._send_operation(
                 optype=optype, opclass=1, partition=partition, order=1
             )
-        if ha_state == "disarmed":
-            self._keypad_fire = False
+        if ha_state == STATE_DISARMED:
+            self._end_keypad_fires(partitions)
         return await self.get_status()
 
     async def bypass_zone(self, zone: int) -> None:
@@ -349,7 +372,7 @@ class ModernAdapter(PimaAdapter):
             except (asyncio.TimeoutError, OSError):
                 pass
         # Its end may have been missed while there was no connection.
-        self._keypad_fire = False
+        self._keypad_fires.clear()
         self._reader = reader
         self._writer = writer
         self._connection_event.set()
@@ -421,7 +444,8 @@ class ModernAdapter(PimaAdapter):
     # ─── Frame handling ───────────────────────────────────────────────────
 
     async def _on_frame(self, frame: dict) -> None:
-        _LOGGER.debug("AS→HA frame: %s", frame)
+        # Only its kind: the rest may tell of a silent alarm.
+        _LOGGER.debug("AS→HA frame: %s", frame.get("frame_type"))
         # Auto-learn the panel's account id from the first frame that has it.
         if self._account is None and "account" in frame:
             self._account = int(frame["account"])
@@ -447,57 +471,84 @@ class ModernAdapter(PimaAdapter):
             elif ftype == "DATA":
                 # DATA frames can arrive unsolicited as configuration pushes
                 # from HA→AS direction (spec §4.6.5). For now just log.
-                _LOGGER.debug("Unsolicited DATA frame: %s", frame)
+                _LOGGER.debug("Unsolicited DATA frame")
             return
 
         _LOGGER.debug("Unrecognised frame_type=%r", ftype)
 
     def _apply_event(self, frame: dict) -> None:
-        """Patch our cached status from a CID-format event."""
-        cid_type = frame.get("type")
-        qualifier = frame.get("qualifier")
-        zone = frame.get("zone")
-        partition = frame.get("partition")
+        """Take in an event at once, and once more over any answer that is still under way: it is older."""
+        for frames in self._during_reads:
+            frames.append(frame)
         # What was handed out stays as it was: a change shows as one.
         now = self._cached_status = copy.deepcopy(self._cached_status)
-        new_alarm: int | None = None
-        disarmed: set[int] = set()
+        change = self._change(now, frame)
+        if change is None or self.listener is None:
+            return
+        try:
+            self.listener(now, *change)
+        except Exception:  # noqa: BLE001
+            # It must not end the connection to the panel.
+            _LOGGER.exception("An event of the panel could not be shown")
+
+    def _change(self, now: PimaStatus, frame: dict) -> tuple[int | None, set[int], bool] | None:
+        """What ``frame`` changes in ``now``: the zone of a new alarm, the partitions it disarmed, whether it is of arming.
+
+        None: nothing to show. That goes for every silent alarm too: nobody at
+        home may see that there is one.
+        """
+        cid_type, qualifier = frame.get("type"), frame.get("qualifier")
+        zone = frame.get("zone") if isinstance(frame.get("zone"), int) else 0
+        partition = frame.get("partition") if isinstance(frame.get("partition"), int) else 0
+        if cid_type in _EVENTS_SECRET:
+            if zone and qualifier == 1:
+                self._silent[zone] = True
+                self._burglary.discard(zone)
+                now.alarmed_zones.discard(zone)
+                now.open_zones.discard(zone)
+            elif zone in self._silent:
+                self._silent[zone] = False
+            return None
         if cid_type == _EVENT_FIRE_KEYPAD:
-            zone = _KEYPAD
-        if cid_type in (_EVENT_FIRE, _EVENT_FIRE_KEYPAD, _EVENT_BURGLARY, 760) and isinstance(zone, int) and partition:
-            self._zone_partitions[zone] = partition
-            now.zone_partitions[zone] = partition
-        # Zone open (760) / closed.
-        if cid_type == 760 and isinstance(zone, int):
-            if qualifier == 1:
-                self._cached_status.open_zones.add(zone)
-            elif qualifier == 3:
-                self._cached_status.open_zones.discard(zone)
-        # Burglary and fire alarms of a zone.
-        if cid_type in (_EVENT_BURGLARY, _EVENT_FIRE) and isinstance(zone, int):
-            zones = now.fire_zones if cid_type == _EVENT_FIRE else now.alarmed_zones
-            if qualifier == 1:
-                zones.add(zone)
-                new_alarm = zone
-            elif qualifier == 3:
-                zones.discard(zone)
-        if cid_type in _EVENTS_KEY and qualifier == 1:
-            disarmed = {partition} if partition else set(now.partitions)
-        if cid_type == _EVENT_FIRE_KEYPAD or disarmed:
-            self._keypad_fire = cid_type == _EVENT_FIRE_KEYPAD and qualifier == 1
-            if self._keypad_fire:
-                now.fire_zones.add(_KEYPAD)
-                new_alarm = _KEYPAD
-            else:
-                now.fire_zones.discard(_KEYPAD)
+            zone = -partition
+        if cid_type in _EVENTS_ZONE and partition:
+            self._zone_partitions[zone] = now.zone_partitions[zone] = partition
+        new = zone if qualifier == 1 else None
+        if cid_type == _EVENT_OPEN:
+            if zone in self._silent:
+                return None
+            (now.open_zones.add if qualifier == 1 else now.open_zones.discard)(zone)
+            return None, set(), False
+        if cid_type == _EVENT_BURGLARY:
+            # A zone restores when its door closes, while the siren goes on:
+            # the alarm ends with the zone's mark, or by disarming.
+            if new is not None and zone not in self._silent:
+                self._burglary.add(zone)
+                now.alarmed_zones.add(zone)
+                return new, set(), False
+            return None
+        if cid_type == _EVENT_FIRE:
+            (now.fire_zones.add if qualifier == 1 else now.fire_zones.discard)(zone)
+            return new, set(), False
+        if cid_type == _EVENT_FIRE_KEYPAD:
+            (self._keypad_fires.add if qualifier == 1 else self._keypad_fires.discard)(zone)
+            (now.fire_zones.add if qualifier == 1 else now.fire_zones.discard)(zone)
+            return new, set(), False
+        if cid_type in _EVENTS_KEY:
+            disarmed = ({partition} if partition else set(now.partitions)) if qualifier == 1 else set()
+            self._end_keypad_fires(disarmed)
+            now.fire_zones = {z for z in now.fire_zones if z > 0} | self._keypad_fires
+            for number in disarmed & set(now.partitions):
+                now.partitions[number] = STATE_DISARMED
+            return None, disarmed, True
         # Output 770 — order = output number (1–5 onboard per spec).
-        if cid_type == 770 and isinstance(zone, int):
-            if qualifier == 1:
-                self._outputs_on.add(zone)
-            elif qualifier == 3:
-                self._outputs_on.discard(zone)
-        if self.listener is not None:
-            self.listener(now, new_alarm, disarmed)
+        if cid_type == 770:
+            (self._outputs_on.add if qualifier == 1 else self._outputs_on.discard)(zone)
+        return None
+
+    def _end_keypad_fires(self, partitions: set[int]) -> None:
+        if partitions:
+            self._keypad_fires -= {-p for p in partitions} | {0}
 
     # ─── Sending ──────────────────────────────────────────────────────────
 
@@ -515,7 +566,7 @@ class ModernAdapter(PimaAdapter):
                 f"Outgoing frame is {len(encoded)} bytes; spec caps HA→AS at "
                 f"{_FRAME_SIZE_LIMIT}"
             )
-        _LOGGER.debug("HA→AS frame: %s", frame)
+        _LOGGER.debug("HA→AS frame: %s", frame.get("frame_type"))
         self._writer.write(encoded)
         await self._writer.drain()
 
@@ -662,24 +713,30 @@ class ModernAdapter(PimaAdapter):
         alarmed: set[int] = set()
         bypassed: set[int] = set()
         failed: set[int] = set()
-        fire: set[int] = {_KEYPAD} if self._keypad_fire else set()
-        duress: set[int] = set()
+        fire: set[int] = set(self._keypad_fires)
+        marked: set[int] = set()
         for entry in zones_raw:
             zone_no, bits = self._parse_zone_entry(entry)
             if zone_no is None:
                 continue
+            if bits & (1 << _ZONE_BIT_FIRE):
+                fire.add(zone_no)
+            secret = bits & ((1 << _ZONE_BIT_DURESS) | (1 << _ZONE_BIT_PANIC))
+            if secret or bits & (1 << _ZONE_BIT_ALARMED):
+                marked.add(zone_no)
+            if secret or zone_no in self._silent:
+                continue  # nothing of a silent alarm, not even that the zone is open
             if bits & (1 << _ZONE_BIT_OPEN):
                 open_zones.add(zone_no)
-            if bits & (1 << _ZONE_BIT_ALARMED):
+            if bits & (1 << _ZONE_BIT_ALARMED) and zone_no in self._burglary:
                 alarmed.add(zone_no)
             if bits & ((1 << _ZONE_BIT_MANUAL_BYPASS) | (1 << _ZONE_BIT_AUTO_BYPASS)):
                 bypassed.add(zone_no)
             if bits & ((1 << _ZONE_BIT_TAMPER) | (1 << _ZONE_BIT_LOW_BATTERY)):
                 failed.add(zone_no)
-            if bits & (1 << _ZONE_BIT_FIRE):
-                fire.add(zone_no)
-            if bits & (1 << _ZONE_BIT_DURESS):
-                duress.add(zone_no)
+
+        self._burglary &= marked
+        self._silent = {z: on for z, on in self._silent.items() if on or z in marked}
 
         faults: set[str] = set()
         for entry in faults_raw:
@@ -694,8 +751,8 @@ class ModernAdapter(PimaAdapter):
             bypassed_zones=bypassed,
             failed_zones=failed,
             fire_zones=fire,
-            duress_zones=duress,
             zone_partitions=dict(self._zone_partitions),
+            kinds_known=True,
             failures=faults,
             logged_in=True,
         )

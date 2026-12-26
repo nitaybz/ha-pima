@@ -22,8 +22,9 @@ class AlarmTracker:
 
     def update(self, status: PimaStatus) -> set[int]:
         """Take in the newest status; the partitions in alarm."""
-        # Duress is silent on purpose: nothing on a screen may give it away.
-        marked = (status.alarmed_zones | status.fire_zones) - status.duress_zones
+        # An alarm that may be a silent panic must never show, so a panel that does
+        # not say what kind it is triggers nothing.
+        marked = status.fire_zones | (status.alarmed_zones if status.kinds_known else set())
         armed = {p for p, state in status.partitions.items() if state != STATE_DISARMED}
         first = self._armed is None
         just_disarmed = (self._armed or set()) & (set(status.partitions) - armed)

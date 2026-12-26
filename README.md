@@ -24,11 +24,27 @@ Once configured you get a real `alarm_control_panel` entity per partition, a `bi
 | Output switches (sirens + controlled outputs) | n/a | yes |
 | HA events on alarm trigger | yes | yes |
 | Fires `pima_alarm_triggered` event | yes | yes |
-| Alarm panel is `triggered` while a zone is in alarm | yes | yes |
+| Alarm panel is `triggered` while a zone is in alarm | no (see below) | yes |
 | Smoke sensor for a fire alarm | no | yes |
 | Diagnostics download (redacted) | yes | yes |
 | Options flow (edit code, partitions, polling) | yes | yes |
 | Optional "require code in UI" toggle | yes | yes |
+
+### What counts as an alarm
+
+A silent panic or a duress must never show at home: not in a state, an event or the log. So an alarm shows only when the
+panel said what kind it is.
+
+- **Force / Vision**: a burglary alarm (event 130) and a fire (events 110 and 115, or a zone's fire mark) make the
+  partition `triggered`, until the zone's mark goes or the partition is disarmed. Panic (120), duress (121) and silent
+  panic (122) show nowhere, and neither does an alarm mark without a burglary event. A medical alarm is not shown as such.
+- **Hunter Pro (legacy)** marks only that a zone is in alarm, not why. It is never `triggered`; the alarmed zones show in
+  the attributes and the zone sensors as before.
+- Until the panel's events have named a zone's partition, an alarm counts for every armed partition.
+
+Open questions, for a real Force panel: does a zone keep its alarm mark after disarming and after arming again; are the
+panic and duress marks set together with the alarm mark; which event does a loud panic send; does a keypad fire name its
+partition?
 
 ## Install
 

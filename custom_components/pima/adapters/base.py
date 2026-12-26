@@ -25,8 +25,8 @@ class PimaStatus:
 
     partitions: mapping partition number -> one of armed_away/armed_home/armed_night/disarmed.
     open_zones / alarmed_zones / bypassed_zones / failed_zones: 1-based zone numbers.
-    fire_zones: zones with the fire mark; 0 is a fire alarm from a keypad (Force only).
-    duress_zones: zones with the duress mark (Force only).
+    fire_zones: zones with the fire mark; zero and below are fire alarms from a keypad (Force only).
+    kinds_known: alarmed_zones holds no alarm that may be a silent one (Force only).
     zone_partitions: the partition of a zone, for the zones whose events named one (Force only).
     failures: set of human-readable system trouble strings.
     logged_in: True if the adapter currently holds an authenticated session.
@@ -38,8 +38,8 @@ class PimaStatus:
     bypassed_zones: set[int] = field(default_factory=set)
     failed_zones: set[int] = field(default_factory=set)
     fire_zones: set[int] = field(default_factory=set)
-    duress_zones: set[int] = field(default_factory=set)
     zone_partitions: dict[int, int] = field(default_factory=dict)
+    kinds_known: bool = False
     failures: set[str] = field(default_factory=set)
     logged_in: bool = False
 
@@ -52,8 +52,9 @@ class PimaAdapter(ABC):
     """
 
     # Called with what an event of the panel changed: the new status, the zone
-    # of a new alarm if it is one, and the partitions it disarmed.
-    listener: Callable[[PimaStatus, int | None, set[int]], None] | None = None
+    # of a new alarm if it is one, the partitions it disarmed, and whether it is
+    # about arming, whose new state only a read tells.
+    listener: Callable[[PimaStatus, int | None, set[int], bool], None] | None = None
 
     @abstractmethod
     async def connect(self) -> None:

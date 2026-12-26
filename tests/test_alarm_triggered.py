@@ -189,7 +189,7 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         await dial
         await asyncio.sleep(0.05)
         self.heard: list[tuple[PimaStatus, int | None, set]] = []
-        self.adapter.listener = lambda now, alarm, disarmed: self.heard.append((now, alarm, disarmed))
+        self.adapter.listener = lambda now, alarm, disarmed, arming: self.heard.append((now, alarm, disarmed))
 
     async def asyncTearDown(self):
         await self.panel.close()
@@ -210,8 +210,10 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
         self.panel.zones = ["20005"]
         self.assertEqual((await self.adapter.get_status()).alarmed_zones, {5})
         await self.panel.event(130, 3, zone=5, partition=3)
-        self.assertEqual(self.heard[-1][0].alarmed_zones, set())
-        self.assertEqual((await self.adapter.get_status()).zone_partitions, {5: 3}, "Known from now on")
+        self.assertEqual((await self.adapter.get_status()).alarmed_zones, {5}, "The door closed, the siren goes on")
+        self.panel.zones = []
+        now = await self.adapter.get_status()
+        self.assertEqual((now.alarmed_zones, now.zone_partitions), (set(), {5: 3}))
 
     async def test_a_fire_event(self):
         await self.adapter.get_status()
@@ -274,17 +276,20 @@ class PanelTests(unittest.IsolatedAsyncioTestCase):
     # An answer under way when an event comes is older than the event.
 
     async def test_an_older_answer_never_brings_an_ended_alarm_back(self):
-        await self.adapter.get_status()
+        tracker = AlarmTracker()
+        tracker.update(await self.adapter.get_status())
         await self.panel.event(130, 1, zone=5)
+        self.assertEqual(tracker.update(self.heard[-1][0]), {1})
         self.panel.zones = ["20005"]
         self.panel.hold = asyncio.Event()  # partitions and zones answered, faults not yet
         reading = asyncio.create_task(self.adapter.get_status())
         await asyncio.sleep(0.05)
         await self.panel.event(401, 1, zone=1, partition=1)
+        self.assertEqual(tracker.update(self.heard[-1][0]), set())
         await self.panel.event(130, 3, zone=5)
         self.panel.hold.set()
         now = await reading
-        self.assertEqual((now.alarmed_zones, now.partitions[1]), (set(), "disarmed"))
+        self.assertEqual((now.partitions[1], tracker.update(now)), ("disarmed", set()))
 
     async def test_an_older_answer_never_wipes_a_new_alarm(self):
         await self.adapter.get_status()

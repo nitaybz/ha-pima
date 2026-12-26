@@ -53,7 +53,7 @@ class PimaCoordinator(DataUpdateCoordinator[PimaStatus]):
             raise UpdateFailed(str(err)) from err
         return self._take(status)
 
-    def _on_event(self, status: PimaStatus, new_alarm: int | None, disarmed: set[int]) -> None:
+    def _on_event(self, status: PimaStatus, new_alarm: int | None, disarmed: set[int], arming: bool) -> None:
         """The panel reported an event: shown at once, not at the next poll."""
         if self.data is None:
             return  # the first read is still under way
@@ -61,7 +61,12 @@ class PimaCoordinator(DataUpdateCoordinator[PimaStatus]):
             self._tracker.new_alarm(new_alarm)
         for partition in disarmed:
             self._tracker.disarmed(partition)
-        self.async_set_updated_data(self._take(status))
+        # Not async_set_updated_data: it starts the wait for the next poll again,
+        # so in a home with movement there would be none.
+        self.data = self._take(status)
+        self.async_update_listeners()
+        if arming:
+            self.hass.async_create_task(self.async_request_refresh())
 
     def disarmed(self, partition: int) -> None:
         """Home Assistant disarmed ``partition``, also when it was not armed (a fire)."""
