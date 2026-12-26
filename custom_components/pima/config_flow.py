@@ -376,7 +376,7 @@ class PimaConfigFlow(ConfigFlow, domain=DOMAIN):
             await adapter.login()
             _LOGGER.debug("Logged in; reading status...")
             status = await adapter.get_status()
-            _LOGGER.debug("Status: partitions=%s open=%s", status.partitions, status.open_zones)
+            _LOGGER.debug("Status: partitions=%s", status.partitions)
             if not partitions:
                 # PIMA legacy protocol limitation: an unconfigured partition
                 # and a real-but-currently-disarmed partition both report

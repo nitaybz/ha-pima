@@ -143,8 +143,12 @@ class ModernAdapter(PimaAdapter):
         # Zones the panel said have a burglary alarm. The alarm mark alone may be
         # a silent one, so it counts only for these.
         self._burglary: set[int] = set()
-        # Zones with a silent alarm: whether it still goes on.
-        self._silent: dict[int, bool] = {}
+        # Numbers a silent alarm came with, until a read shows no mark on that zone:
+        # the number may be a person's.
+        self._silent: set[int] = set()
+        # Zones whose own duress or panic mark was seen, at the last read and ever.
+        self._secret_now: set[int] = set()
+        self._secret_ever: set[int] = set()
         # For each read under way, the events that came during it.
         self._during_reads: list[list[dict]] = []
         self._zone_partitions: dict[int, int] = {}
@@ -501,13 +505,10 @@ class ModernAdapter(PimaAdapter):
         zone = frame.get("zone") if isinstance(frame.get("zone"), int) else 0
         partition = frame.get("partition") if isinstance(frame.get("partition"), int) else 0
         if cid_type in _EVENTS_SECRET:
-            if zone and qualifier == 1:
-                self._silent[zone] = True
-                self._burglary.discard(zone)
-                now.alarmed_zones.discard(zone)
+            # A burglary that shows already is no secret, and must not go off.
+            if zone and qualifier == 1 and zone not in self._burglary:
+                self._silent.add(zone)
                 now.open_zones.discard(zone)
-            elif zone in self._silent:
-                self._silent[zone] = False
             return None
         if cid_type == _EVENT_FIRE_KEYPAD:
             zone = -partition
@@ -515,24 +516,33 @@ class ModernAdapter(PimaAdapter):
             self._zone_partitions[zone] = now.zone_partitions[zone] = partition
         new = zone if qualifier == 1 else None
         if cid_type == _EVENT_OPEN:
-            if zone in self._silent:
+            if zone in self._silent | self._secret_ever:
                 return None
             (now.open_zones.add if qualifier == 1 else now.open_zones.discard)(zone)
             return None, set(), False
         if cid_type == _EVENT_BURGLARY:
             # A zone restores when its door closes, while the siren goes on:
             # the alarm ends with the zone's mark, or by disarming.
-            if new is not None and zone not in self._silent:
+            if new is not None and zone not in self._secret_now:
+                self._silent.discard(zone)
                 self._burglary.add(zone)
                 now.alarmed_zones.add(zone)
                 return new, set(), False
             return None
         if cid_type == _EVENT_FIRE:
-            (now.fire_zones.add if qualifier == 1 else now.fire_zones.discard)(zone)
+            # Its restore ends nothing either: the mark may stay, and would be a new fire.
+            if new is None:
+                return None
+            now.fire_zones.add(zone)
             return new, set(), False
         if cid_type == _EVENT_FIRE_KEYPAD:
-            (self._keypad_fires.add if qualifier == 1 else self._keypad_fires.discard)(zone)
-            (now.fire_zones.add if qualifier == 1 else now.fire_zones.discard)(zone)
+            if new is not None:
+                self._keypad_fires.add(zone)
+            elif partition:
+                self._keypad_fires -= {zone, 0}
+            else:
+                self._keypad_fires.clear()
+            now.fire_zones = {z for z in now.fire_zones if z > 0} | self._keypad_fires
             return new, set(), False
         if cid_type in _EVENTS_KEY:
             disarmed = ({partition} if partition else set(now.partitions)) if qualifier == 1 else set()
@@ -715,6 +725,7 @@ class ModernAdapter(PimaAdapter):
         failed: set[int] = set()
         fire: set[int] = set(self._keypad_fires)
         marked: set[int] = set()
+        secrets: set[int] = set()
         for entry in zones_raw:
             zone_no, bits = self._parse_zone_entry(entry)
             if zone_no is None:
@@ -724,19 +735,23 @@ class ModernAdapter(PimaAdapter):
             secret = bits & ((1 << _ZONE_BIT_DURESS) | (1 << _ZONE_BIT_PANIC))
             if secret or bits & (1 << _ZONE_BIT_ALARMED):
                 marked.add(zone_no)
-            if secret or zone_no in self._silent:
-                continue  # nothing of a silent alarm, not even that the zone is open
-            if bits & (1 << _ZONE_BIT_OPEN):
-                open_zones.add(zone_no)
+            if secret:
+                secrets.add(zone_no)
             if bits & (1 << _ZONE_BIT_ALARMED) and zone_no in self._burglary:
                 alarmed.add(zone_no)
+            # Nothing of a silent alarm, not even that the zone is open.
+            if bits & (1 << _ZONE_BIT_OPEN) and not (secret or zone_no in self._silent | self._secret_ever):
+                open_zones.add(zone_no)
             if bits & ((1 << _ZONE_BIT_MANUAL_BYPASS) | (1 << _ZONE_BIT_AUTO_BYPASS)):
                 bypassed.add(zone_no)
             if bits & ((1 << _ZONE_BIT_TAMPER) | (1 << _ZONE_BIT_LOW_BATTERY)):
                 failed.add(zone_no)
 
         self._burglary &= marked
-        self._silent = {z: on for z, on in self._silent.items() if on or z in marked}
+        # What came during this read is put back by get_status.
+        self._silent &= marked
+        self._secret_now = secrets
+        self._secret_ever |= secrets
 
         faults: set[str] = set()
         for entry in faults_raw:

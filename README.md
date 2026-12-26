@@ -44,7 +44,8 @@ panel said what kind it is.
 
 Open questions, for a real Force panel: does a zone keep its alarm mark after disarming and after arming again; are the
 panic and duress marks set together with the alarm mark; which event does a loud panic send; does a keypad fire name its
-partition?
+partition; does an opened panic button report that it is open before it reports the alarm (then it shows as open for a
+moment, the first time)? An output wired to a silent alarm shows as a switch that is on.
 
 ## Install
 
