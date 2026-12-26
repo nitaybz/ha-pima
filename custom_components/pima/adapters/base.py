@@ -40,6 +40,8 @@ class PimaStatus:
     fire_zones: set[int] = field(default_factory=set)
     zone_partitions: dict[int, int] = field(default_factory=dict)
     kinds_known: bool = False
+    # The panel tells which partition a zone is in alarm in (Force only).
+    names_partitions: bool = False
     failures: set[str] = field(default_factory=set)
     logged_in: bool = False
 

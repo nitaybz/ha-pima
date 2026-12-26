@@ -139,14 +139,18 @@ def _modern_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
     )
 
 
-def _options_schema(entry: ConfigEntry) -> vol.Schema:
-    data = {**entry.data, **entry.options}
+def _options_schema(entry: ConfigEntry, entered: dict[str, Any] | None = None) -> vol.Schema:
+    """The form, filled from what is stored, or from what was just entered when it comes back with an error."""
+    data = {**entry.data, **entry.options, **(entered or {})}
+    partitions = data.get(CONF_PARTITIONS, [])
+    if not isinstance(partitions, str):
+        partitions = ",".join(str(p) for p in partitions)
     schema = vol.Schema(
         {
             vol.Required(CONF_CODE, default=data.get(CONF_CODE, "")): str,
             vol.Optional(
                 CONF_PARTITIONS,
-                default=",".join(str(p) for p in data.get(CONF_PARTITIONS, [])),
+                default=partitions,
             ): str,
             vol.Required(
                 CONF_SCAN_INTERVAL,
@@ -488,7 +492,7 @@ class PimaOptionsFlow(OptionsFlow):
         except ValueError:
             return self.async_show_form(
                 step_id="init",
-                data_schema=_options_schema(self._entry),
+                data_schema=_options_schema(self._entry, user_input),
                 errors={CONF_PARTITIONS: "invalid_partitions"},
             )
         new_options = {

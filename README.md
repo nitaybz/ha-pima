@@ -42,7 +42,13 @@ panel said what kind it is.
   turned on **Show alarms** in the integration's options, once the installer confirmed that no zone is a silent panic,
   hold-up or duress zone. A duress code typed at the keypad is not a zone: ask the installer whether the panel marks one
   for it. Whatever the option says, the alarmed zones show in the attributes and the zone sensors as before.
-- Until the panel's events have named a zone's partition, an alarm counts for every armed partition.
+- Until the panel's events have named a zone's partition, an alarm counts for every armed partition. A Hunter Pro never names
+  it: with two partitions armed both show the alarm, each until it is disarmed.
+- **Hunter Pro, after a restart** of Home Assistant or a change of these options: a zone's mark stays until the next arming,
+  so with any partition disarmed the marks found then count as old. An alarm that began while Home Assistant was down does
+  not show in such a home.
+- **Hunter Pro, an alarm while disarmed** (a 24-hour, smoke or flood zone): silenced at the keypad, it shows until somebody
+  disarms in the app or the panel is armed again.
 
 Open questions, for a real Force panel. First: does a zone with a silent alarm also send a burglary event (130)? Then it
 would show. Does a zone keep its alarm mark after disarming and after arming again; are the

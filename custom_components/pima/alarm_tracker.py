@@ -34,7 +34,9 @@ class AlarmTracker:
             self.disarmed(partition)
         for zone in marked - set(self._active):
             # Not a fire, and nothing is armed any more, or we only just started: a mark left over from before.
-            over = zone not in status.fire_zones and not armed and (first or just_disarmed)
+            # At a start one disarmed partition is enough where the panel does not say whose the mark is.
+            left_over = not armed or (first and not status.names_partitions and len(armed) < len(status.partitions))
+            over = zone not in status.fire_zones and left_over and (first or just_disarmed)
             known = status.zone_partitions.get(zone)
             if over:
                 self._active[zone] = set()
